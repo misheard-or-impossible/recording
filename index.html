@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command Recording</title>
+<style>
+:root {
+  --bg: #f7f6f3; --card: #ffffff; --text: #1d1d1b; --muted: #5f5e5a; --line: #dcdad4;
+  --accent: #1f5f8b; --accent-text: #ffffff; --rec: #b3261e; --ok: #2e7d32; --warn: #8a5a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615; --card: #22221f; --text: #f0efe9; --muted: #b0aea6; --line: #3a3934;
+    --accent: #7db7e0; --accent-text: #0e1b24; --rec: #ff8a80; --ok: #81c784; --warn: #ffcc80;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+button { font: inherit; border-radius: 10px; padding: .8rem 1.2rem; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); cursor: pointer; min-height: 48px; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.record { background: var(--rec); color: #fff; border-color: var(--rec); min-width: 9rem; }
+button:disabled { opacity: .45; cursor: default; }
+.row { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+label { display: block; margin: .9rem 0 .3rem; font-weight: 600; }
+select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.check { display: flex; gap: .6rem; align-items: flex-start; font-weight: 400; }
+.check input { margin-top: .35rem; width: 1.2rem; height: 1.2rem; }
+.progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: .5rem 0 1rem; }
+.progress div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+.command { font-size: 1.45rem; line-height: 1.4; margin: 1rem 0 1.25rem; font-weight: 600; }
+.meter { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin: 1rem 0; }
+.meter div { height: 100%; width: 0; background: var(--ok); }
+.status { min-height: 1.5em; margin-top: .8rem; font-size: .95rem; }
+.status.ok { color: var(--ok); } .status.warn { color: var(--warn); } .status.err { color: var(--rec); }
+.dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; background: var(--rec);
+  margin-right: .4rem; animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .2; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Recording household robot commands</h1>
+
+  <section id="loading" class="card"><p>Loading your session…</p></section>
+
+  <section id="invalid" class="card hidden">
+    <p id="invalid-text">This link is not valid. Please use the link the researcher sent you.</p>
+  </section>
+
+  <section id="welcome" class="card hidden">
+    <p>Thank you for taking part. You will read about 100 short commands aloud, one at a time,
+      as if you were speaking to a robot in your home. It takes 15 to 20 minutes.</p>
+    <p>Please record alone in a quiet room. Do not say your name. You may repeat or skip any command,
+      and you may stop at any time. Your progress is saved after every command, so you can come back to
+      this link later.</p>
+    <label class="check"><input type="checkbox" id="consent">
+      <span>I have read the information sheet and signed the consent form.</span></label>
+    <div class="row"><button class="primary" id="welcome-next" disabled>Continue</button></div>
+  </section>
+
+  <section id="background" class="card hidden">
+    <p class="muted">Four background questions.</p>
+    <label for="gender">Gender</label>
+    <select id="gender"><option value="">Choose</option><option>Female</option><option>Male</option>
+      <option>Prefer not to say</option></select>
+    <label for="age">Age range</label>
+    <select id="age"><option value="">Choose</option><option>18-24</option><option>25-34</option>
+      <option>35-44</option><option>45-54</option><option>55 or over</option></select>
+    <label for="language">First language</label>
+    <select id="language"><option value="">Choose</option><option>Akan (Twi or Fante)</option><option>Ga</option>
+      <option>Ewe</option><option>Dagbani</option><option>English</option><option>Other</option></select>
+    <input type="text" id="language-other" class="hidden" placeholder="Your first language" aria-label="Other first language">
+    <label for="region">Region where you mostly grew up</label>
+    <input type="text" id="region" autocomplete="off">
+    <div class="row"><button class="primary" id="background-next" disabled>Continue</button></div>
+    <p class="status" id="background-status"></p>
+  </section>
+
+  <section id="mic" class="card hidden">
+    <p>Your browser will ask to use the microphone. Please allow it.</p>
+    <p class="muted">Say something. The bar should move while you speak.</p>
+    <div class="meter" aria-hidden="true"><div id="level"></div></div>
+    <div class="row"><button class="primary" id="mic-start">Turn on the microphone</button>
+      <button class="primary hidden" id="mic-next">The bar moves, continue</button></div>
+    <p class="status" id="mic-status"></p>
+  </section>
+
+  <section id="instructions" class="card hidden">
+    <p>You will see one command at a time. Press <strong>Record</strong>, read it aloud at your normal pace,
+      then press <strong>Stop</strong>. If you stumble, press <strong>Record again</strong>.</p>
+    <p>We start with three practice commands.</p>
+    <div class="row"><button class="primary" id="instructions-next">Start</button></div>
+  </section>
+
+  <section id="reading" class="card hidden">
+    <div class="muted" id="position"></div>
+    <div class="progress"><div id="bar"></div></div>
+    <p class="command" id="command"></p>
+    <div class="row">
+      <button class="record" id="record">Record</button>
+      <button id="play" class="hidden">Play back</button>
+    </div>
+    <div class="row">
+      <button class="primary hidden" id="save">Save and next</button>
+      <button id="skip">Skip this command</button>
+    </div>
+    <p class="status" id="reading-status" aria-live="polite"></p>
+  </section>
+
+  <section id="finished" class="card hidden">
+    <p id="finished-text">Saving your last recordings…</p>
+    <div class="row"><button class="hidden" id="retry">Try the skipped commands</button></div>
+  </section>
+</main>
+
+<script>
+// Set to the Apps Script web app URL (ends in /exec).
+const ENDPOINT = 'PASTE_APPS_SCRIPT_URL_HERE';
+const RATE = 16000;
+const MAX_SECONDS = 30;
+
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const auth = {p: params.get('p'), k: params.get('k')};
+const state = {commands: [], done: new Set(), skipped: new Set(), index: 0, clip: null, queue: [], sending: false};
+let audio = null;
+
+function show(id) {
+  document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hidden', s.id !== id));
+}
+
+function status(id, text, kind) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+function remember() {
+  try { localStorage.setItem('skipped_' + auth.p, JSON.stringify([...state.skipped])); } catch (e) {}
+}
+
+function recall() {
+  try { return new Set(JSON.parse(localStorage.getItem('skipped_' + auth.p) || '[]')); } catch (e) { return new Set(); }
+}
+
+async function post(body) {
+  const response = await fetch(ENDPOINT, {method: 'POST', body: JSON.stringify({...auth, ...body})});
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.error || 'Upload failed');
+  return result;
+}
+
+async function start() {
+  if (!auth.p || !auth.k) return show('invalid');
+  try {
+    const response = await fetch(`${ENDPOINT}?p=${encodeURIComponent(auth.p)}&k=${encodeURIComponent(auth.k)}`);
+    const session = await response.json();
+    if (!session.ok) return show('invalid');
+    state.commands = session.commands;
+    session.done.forEach(id => state.done.add(id));
+    state.skipped = recall();
+    state.hasBackground = session.background;
+    show('welcome');
+  } catch (e) {
+    $('invalid-text').textContent = 'The study server could not be reached. Please check your internet connection and reload the page.';
+    show('invalid');
+  }
+}
+
+$('consent').addEventListener('change', e => { $('welcome-next').disabled = !e.target.checked; });
+$('welcome-next').addEventListener('click', () => show(state.hasBackground ? 'mic' : 'background'));
+
+function backgroundAnswers() {
+  const language = $('language').value === 'Other' ? 'Other: ' + $('language-other').value.trim() : $('language').value;
+  return {gender: $('gender').value, age_range: $('age').value, first_language: language, region: $('region').value.trim()};
+}
+
+function backgroundComplete() {
+  const a = backgroundAnswers();
+  return a.gender && a.age_range && a.region && $('language').value
+    && ($('language').value !== 'Other' || $('language-other').value.trim());
+}
+
+['gender', 'age', 'language', 'language-other', 'region'].forEach(id =>
+  $(id).addEventListener('input', () => {
+    $('language-other').classList.toggle('hidden', $('language').value !== 'Other');
+    $('background-next').disabled = !backgroundComplete();
+  }));
+
+$('background-next').addEventListener('click', async () => {
+  $('background-next').disabled = true;
+  status('background-status', 'Saving…');
+  try {
+    await post({type: 'background', answers: backgroundAnswers()});
+    show('mic');
+  } catch (e) {
+    status('background-status', 'Could not save. Please check your connection and try again.', 'err');
+    $('background-next').disabled = false;
+  }
+});
+
+async function openMicrophone() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
+  const context = new (window.AudioContext || window.webkitAudioContext)();
+  const source = context.createMediaStreamSource(stream);
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  const silent = context.createGain();
+  silent.gain.value = 0;
+  source.connect(analyser);
+  source.connect(processor);
+  processor.connect(silent);
+  silent.connect(context.destination);
+  const a = {context, analyser, processor, chunks: null};
+  processor.onaudioprocess = e => { if (a.chunks) a.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+  return a;
+}
+
+function meter() {
+  const data = new Float32Array(audio.analyser.fftSize);
+  (function draw() {
+    audio.analyser.getFloatTimeDomainData(data);
+    const peak = data.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    $('level').style.width = Math.min(100, peak * 140) + '%';
+    requestAnimationFrame(draw);
+  })();
+}
+
+$('mic-start').addEventListener('click', async () => {
+  try {
+    audio = await openMicrophone();
+    await audio.context.resume();
+    meter();
+    $('mic-start').classList.add('hidden');
+    $('mic-next').classList.remove('hidden');
+    status('mic-status', '');
+  } catch (e) {
+    status('mic-status', 'The microphone could not be turned on. Please allow microphone access in your browser settings and try again.', 'err');
+  }
+});
+$('mic-next').addEventListener('click', () => show('instructions'));
+$('instructions-next').addEventListener('click', () => { state.index = nextIndex(0); render(); });
+
+function nextIndex(from) {
+  for (let i = from; i < state.commands.length; i++) {
+    const c = state.commands[i];
+    if (!state.done.has(c.source_id) && !state.skipped.has(c.source_id)) return i;
+  }
+  return state.commands.length;
+}
+
+function render() {
+  if (state.index >= state.commands.length) return finish();
+  show('reading');
+  const c = state.commands[state.index];
+  const real = state.commands.filter(x => !x.practice);
+  const practice = state.commands.filter(x => x.practice);
+  $('position').textContent = c.practice
+    ? `Practice ${practice.indexOf(c) + 1} of ${practice.length}`
+    : `Command ${real.indexOf(c) + 1} of ${real.length}`;
+  const finished = real.filter(x => state.done.has(x.source_id) || state.skipped.has(x.source_id)).length;
+  $('bar').style.width = (100 * finished / real.length) + '%';
+  $('command').textContent = c.command;
+  state.clip = null;
+  $('record').textContent = 'Record';
+  $('record').disabled = false;
+  $('play').classList.add('hidden');
+  $('save').classList.add('hidden');
+  $('skip').disabled = false;
+  status('reading-status', state.queue.length ? 'Saving earlier recordings…' : '');
+}
+
+let timer = null;
+$('record').addEventListener('click', async () => {
+  if (audio.chunks) return stopRecording();
+  await audio.context.resume();
+  audio.chunks = [];
+  $('record').innerHTML = '<span class="dot"></span>Stop';
+  $('play').classList.add('hidden');
+  $('save').classList.add('hidden');
+  $('skip').disabled = true;
+  timer = setTimeout(stopRecording, MAX_SECONDS * 1000);
+});
+
+async function stopRecording() {
+  clearTimeout(timer);
+  const chunks = audio.chunks;
+  audio.chunks = null;
+  $('record').textContent = 'Record again';
+  $('skip').disabled = false;
+  const length = chunks.reduce((n, c) => n + c.length, 0);
+  if (length < audio.context.sampleRate * 0.5) {
+    status('reading-status', 'That was too short. Please press Record and read the command.', 'warn');
+    return;
+  }
+  const samples = new Float32Array(length);
+  let offset = 0;
+  chunks.forEach(c => { samples.set(c, offset); offset += c.length; });
+  state.clip = await resample(samples, audio.context.sampleRate);
+  $('play').classList.remove('hidden');
+  $('save').classList.remove('hidden');
+  status('reading-status', 'Play it back if you like, then save it or record again.');
+}
+
+async function resample(samples, rate) {
+  const offline = new OfflineAudioContext(1, Math.ceil(samples.length * RATE / rate), RATE);
+  const buffer = offline.createBuffer(1, samples.length, rate);
+  buffer.copyToChannel(samples, 0);
+  const node = offline.createBufferSource();
+  node.buffer = buffer;
+  node.connect(offline.destination);
+  node.start();
+  return (await offline.startRendering()).getChannelData(0);
+}
+
+$('play').addEventListener('click', () => {
+  const buffer = audio.context.createBuffer(1, state.clip.length, RATE);
+  buffer.copyToChannel(state.clip, 0);
+  const node = audio.context.createBufferSource();
+  node.buffer = buffer;
+  node.connect(audio.context.destination);
+  node.start();
+});
+
+function wav(samples) {
+  const bytes = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, s) => [...s].forEach((ch, i) => bytes.setUint8(at + i, ch.charCodeAt(0)));
+  text(0, 'RIFF'); bytes.setUint32(4, 36 + samples.length * 2, true); text(8, 'WAVE');
+  text(12, 'fmt '); bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+  bytes.setUint32(24, RATE, true); bytes.setUint32(28, RATE * 2, true); bytes.setUint16(32, 2, true);
+  bytes.setUint16(34, 16, true); text(36, 'data'); bytes.setUint32(40, samples.length * 2, true);
+  samples.forEach((v, i) => bytes.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true));
+  let binary = '';
+  const raw = new Uint8Array(bytes.buffer);
+  for (let i = 0; i < raw.length; i += 0x8000) binary += String.fromCharCode(...raw.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+$('save').addEventListener('click', () => {
+  const c = state.commands[state.index];
+  state.queue.push({source_id: c.source_id, data: wav(state.clip)});
+  state.done.add(c.source_id);
+  send();
+  state.index = nextIndex(state.index + 1);
+  render();
+});
+
+$('skip').addEventListener('click', () => {
+  state.skipped.add(state.commands[state.index].source_id);
+  remember();
+  state.index = nextIndex(state.index + 1);
+  render();
+});
+
+async function send() {
+  if (state.sending) return;
+  state.sending = true;
+  let failures = 0;
+  while (state.queue.length) {
+    const clip = state.queue[0];
+    try {
+      await post({type: 'clip', source_id: clip.source_id, data: clip.data});
+      state.queue.shift();
+      failures = 0;
+    } catch (e) {
+      failures += 1;
+      if ($('reading').classList.contains('hidden') === false) {
+        status('reading-status', 'Connection problem. Your recordings are kept and will be sent when it returns.', 'warn');
+      }
+      await new Promise(r => setTimeout(r, Math.min(30000, 2000 * failures)));
+    }
+  }
+  state.sending = false;
+  if (!$('reading').classList.contains('hidden')) status('reading-status', 'Saved.', 'ok');
+  if (!$('finished').classList.contains('hidden')) finish();
+}
+
+function finish() {
+  show('finished');
+  const skipped = state.commands.filter(c => !c.practice && state.skipped.has(c.source_id)).length;
+  $('retry').classList.toggle('hidden', !skipped || state.queue.length > 0);
+  $('retry').textContent = `Try the ${skipped} skipped command${skipped === 1 ? '' : 's'}`;
+  $('finished-text').textContent = state.queue.length
+    ? `Saving your last ${state.queue.length} recording(s). Please keep this page open…`
+    : 'All done, and every recording is saved. Thank you very much for taking part. You can close this page.';
+}
+
+$('retry').addEventListener('click', () => {
+  state.commands.forEach(c => { if (!c.practice) state.skipped.delete(c.source_id); });
+  remember();
+  state.index = nextIndex(0);
+  render();
+});
+
+window.addEventListener('beforeunload', e => {
+  if (state.queue.length) { e.preventDefault(); e.returnValue = ''; }
+});
+
+start();
+</script>
+</body>
+</html>

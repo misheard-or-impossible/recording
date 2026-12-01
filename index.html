@@ -66,8 +66,12 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
         it into Chrome or Safari.</p>
       <div class="row"><button id="copy-link">Copy the link</button></div>
     </div>
-    <p>Thank you for taking part. You will read about 100 short commands aloud, one at a time,
-      as if you were speaking to a robot in your home. It takes 15 to 20 minutes.</p>
+    <div class="notice hidden" id="test-note">
+      <p><strong>This is a test session.</strong> It is for trying the page out. Its recordings are kept
+        apart from the study and are not used in it.</p>
+    </div>
+    <p>Thank you for taking part. You will read <span id="count">about 100</span> short commands aloud, one at a
+      time, as if you were speaking to a robot in your home. It takes <span id="minutes">15 to 20 minutes</span>.</p>
     <p>Please record alone in a quiet room. Do not say your name. You may repeat or skip any command,
       and you may stop at any time. Your progress is saved after every command, so you can come back to
       this link later.</p>
@@ -198,6 +202,10 @@ async function start() {
     state.skipped = recall();
     state.hasBackground = reply.background;
     $('in-app').classList.toggle('hidden', !IN_APP.test(navigator.userAgent));
+    $('test-note').classList.toggle('hidden', !reply.test);
+    const real = reply.commands.filter(c => !c.practice).length;
+    $('count').textContent = real >= 80 ? 'about 100' : String(real);
+    if (real < 80) $('minutes').textContent = `about ${Math.max(5, Math.round(real / 4))} minutes`;
     show('welcome');
   } catch (e) {
     $('invalid-text').textContent = 'The study server could not be reached. Please check your internet connection and reload the page.';

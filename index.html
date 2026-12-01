@@ -41,6 +41,8 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
 .meter div { height: 100%; width: 0; background: var(--ok); }
 .status { min-height: 1.5em; margin-top: .8rem; font-size: .95rem; }
 .status.ok { color: var(--ok); } .status.warn { color: var(--warn); } .status.err { color: var(--rec); }
+.notice { border: 1px solid var(--warn); border-radius: 10px; padding: .9rem 1rem; margin-bottom: 1rem; }
+.notice p { margin: .3rem 0; }
 .dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; background: var(--rec);
   margin-right: .4rem; animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .2; } }
@@ -57,6 +59,13 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
   </section>
 
   <section id="welcome" class="card hidden">
+    <div class="notice hidden" id="in-app">
+      <p><strong>Please open this link in Chrome or Safari.</strong></p>
+      <p>You seem to have opened it inside another app, such as WhatsApp, Instagram or Facebook. These apps often
+        block the microphone. Tap the menu (⋮ or ⋯) and choose <em>Open in browser</em>, or copy the link and paste
+        it into Chrome or Safari.</p>
+      <div class="row"><button id="copy-link">Copy the link</button></div>
+    </div>
     <p>Thank you for taking part. You will read about 100 short commands aloud, one at a time,
       as if you were speaking to a robot in your home. It takes 15 to 20 minutes.</p>
     <p>Please record alone in a quiet room. Do not say your name. You may repeat or skip any command,
@@ -132,6 +141,25 @@ const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const auth = {p: params.get('p'), k: params.get('k')};
 const state = {commands: [], done: new Set(), skipped: new Set(), index: 0, clip: null, queue: [], sending: false};
+const session = Math.random().toString(36).slice(2, 10);
+const IN_APP = /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Snapchat|LinkedInApp|TikTok|musical_ly|BytedanceWebview|Line\/|; wv\)/i;
+
+function deviceLabel() {
+  const ua = navigator.userAgent;
+  const system = /iPhone|iPod/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+    ? 'iPad' : /Android/.test(ua) ? (/Mobile/.test(ua) ? 'Android phone' : 'Android tablet')
+    : /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'Mac' : /CrOS/.test(ua) ? 'Chromebook'
+    : /Linux/.test(ua) ? 'Linux' : 'Other';
+  const browser = IN_APP.test(ua) ? 'in-app browser' : /Edg\//.test(ua) ? 'Edge' : /OPR\/|Opera/.test(ua) ? 'Opera'
+    : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox|FxiOS/.test(ua) ? 'Firefox'
+    : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'other browser';
+  return `${system}, ${browser}`;
+}
+
+function closed(message) {
+  $('invalid-text').textContent = message;
+  show('invalid');
+}
 let audio = null;
 
 function show(id) {
@@ -155,7 +183,7 @@ function recall() {
 async function post(body) {
   const response = await fetch(ENDPOINT, {method: 'POST', body: JSON.stringify({...auth, ...body})});
   const result = await response.json();
-  if (!result.ok) throw new Error(result.error || 'Upload failed');
+  if (!result.ok) throw Object.assign(new Error(result.error || 'Upload failed'), {closed: !!result.closed});
   return result;
 }
 
@@ -163,18 +191,28 @@ async function start() {
   if (!auth.p || !auth.k) return show('invalid');
   try {
     const response = await fetch(`${ENDPOINT}?p=${encodeURIComponent(auth.p)}&k=${encodeURIComponent(auth.k)}`);
-    const session = await response.json();
-    if (!session.ok) return show('invalid');
-    state.commands = session.commands;
-    session.done.forEach(id => state.done.add(id));
+    const reply = await response.json();
+    if (!reply.ok) return reply.closed ? closed(reply.error) : show('invalid');
+    state.commands = reply.commands;
+    reply.done.forEach(id => state.done.add(id));
     state.skipped = recall();
-    state.hasBackground = session.background;
+    state.hasBackground = reply.background;
+    $('in-app').classList.toggle('hidden', !IN_APP.test(navigator.userAgent));
     show('welcome');
   } catch (e) {
     $('invalid-text').textContent = 'The study server could not be reached. Please check your internet connection and reload the page.';
     show('invalid');
   }
 }
+
+$('copy-link').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    $('copy-link').textContent = 'Copied. Now paste it into Chrome or Safari.';
+  } catch (e) {
+    prompt('Copy this link, then paste it into Chrome or Safari:', location.href);
+  }
+});
 
 $('consent').addEventListener('change', e => { $('welcome-next').disabled = !e.target.checked; });
 $('welcome-next').addEventListener('click', () => show(state.hasBackground ? 'mic' : 'background'));
@@ -246,7 +284,9 @@ $('mic-start').addEventListener('click', async () => {
     $('mic-next').classList.remove('hidden');
     status('mic-status', '');
   } catch (e) {
-    status('mic-status', 'The microphone could not be turned on. Please allow microphone access in your browser settings and try again.', 'err');
+    status('mic-status', IN_APP.test(navigator.userAgent) || !navigator.mediaDevices
+      ? 'The microphone could not be turned on. Please open this link in Chrome or Safari instead of inside another app.'
+      : 'The microphone could not be turned on. Please allow microphone access in your browser settings and try again.', 'err');
   }
 });
 $('mic-next').addEventListener('click', () => show('instructions'));
@@ -370,10 +410,16 @@ async function send() {
   while (state.queue.length) {
     const clip = state.queue[0];
     try {
-      await post({type: 'clip', source_id: clip.source_id, data: clip.data});
+      await post({type: 'clip', source_id: clip.source_id, data: clip.data,
+                  device: {label: deviceLabel(), agent: navigator.userAgent, rate: audio.context.sampleRate, session}});
       state.queue.shift();
       failures = 0;
     } catch (e) {
+      if (e.closed) {
+        state.queue = [];
+        state.sending = false;
+        return closed(e.message);
+      }
       failures += 1;
       if ($('reading').classList.contains('hidden') === false) {
         status('reading-status', 'Connection problem. Your recordings are kept and will be sent when it returns.', 'warn');

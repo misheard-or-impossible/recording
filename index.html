@@ -117,6 +117,7 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
   <section id="reading" class="card hidden">
     <div class="muted" id="position"></div>
     <div class="progress"><div id="bar"></div></div>
+    <div class="muted hidden" id="pending" aria-live="polite"></div>
     <p class="command" id="command"></p>
     <div class="row">
       <button class="record" id="record">Record</button>
@@ -140,6 +141,7 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
 const ENDPOINT = 'https://script.google.com/macros/s/AKfycbyErpBQqsVgAldZX7eKsnkElzwrp13OnDHWmG-ExNFVIc--y_2FznhWepTfzRe8rETurg/exec';
 const RATE = 16000;
 const MAX_SECONDS = 30;
+const TIMEOUT_SECONDS = 60;
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -185,10 +187,60 @@ function recall() {
 }
 
 async function post(body) {
-  const response = await fetch(ENDPOINT, {method: 'POST', body: JSON.stringify({...auth, ...body})});
-  const result = await response.json();
-  if (!result.ok) throw Object.assign(new Error(result.error || 'Upload failed'), {closed: !!result.closed});
-  return result;
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), TIMEOUT_SECONDS * 1000);
+  try {
+    const response = await fetch(ENDPOINT, {method: 'POST', body: JSON.stringify({...auth, ...body}), signal: abort.signal});
+    const result = await response.json();
+    if (!result.ok) {
+      throw Object.assign(new Error(result.error || 'Upload failed'),
+                          {closed: !!(result.closed || result.invalid), permanent: !!result.permanent});
+    }
+    return result;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// Unsent clips are also kept in the browser, so a closed or killed tab sends them on the next visit.
+const store = {
+  db: null,
+  async open() {
+    try {
+      this.db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('recordings', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('clips', {keyPath: 'key'});
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } catch (e) {
+      this.db = null;
+    }
+  },
+  run(mode, action) {
+    if (!this.db) return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const request = action(this.db.transaction('clips', mode).objectStore('clips'));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  },
+  put(clip) { return this.run('readwrite', s => s.put(clip)); },
+  remove(clip) { return this.run('readwrite', s => s.delete(clip.key)); },
+  async pending() {
+    const all = (await this.run('readonly', s => s.getAll())) || [];
+    return all.filter(c => c.p === auth.p).sort((a, b) => a.time - b.time);
+  },
+};
+
+function showPending() {
+  const n = state.queue.length;
+  $('pending').classList.toggle('hidden', !n);
+  $('pending').textContent = `${n} recording${n === 1 ? '' : 's'} waiting to upload`;
 }
 
 async function start() {
@@ -199,6 +251,16 @@ async function start() {
     if (!reply.ok) return reply.closed ? closed(reply.error) : show('invalid');
     state.commands = reply.commands;
     reply.done.forEach(id => state.done.add(id));
+    await store.open();
+    for (const clip of await store.pending()) {
+      if (state.done.has(clip.source_id)) {
+        await store.remove(clip);
+      } else {
+        state.queue.push(clip);
+        state.done.add(clip.source_id);
+      }
+    }
+    if (state.queue.length) send();
     state.skipped = recall();
     state.hasBackground = reply.background;
     $('in-app').classList.toggle('hidden', !IN_APP.test(navigator.userAgent));
@@ -326,7 +388,14 @@ function render() {
   $('play').classList.add('hidden');
   $('save').classList.add('hidden');
   $('skip').disabled = false;
-  status('reading-status', state.queue.length ? 'Saving earlier recordings…' : '');
+  showTrouble();
+  showPending();
+}
+
+const TROUBLE = 'Connection problem. Your recordings are kept and will be sent when it returns.';
+
+function showTrouble() {
+  status('reading-status', state.trouble ? TROUBLE : '', state.trouble ? 'warn' : '');
 }
 
 let timer = null;
@@ -397,8 +466,12 @@ function wav(samples) {
 
 $('save').addEventListener('click', () => {
   const c = state.commands[state.index];
-  state.queue.push({source_id: c.source_id, data: wav(state.clip)});
+  const clip = {key: `${auth.p}|${c.source_id}`, p: auth.p, source_id: c.source_id, data: wav(state.clip), time: Date.now(),
+                device: {label: deviceLabel(), agent: navigator.userAgent, rate: audio.context.sampleRate, session}};
+  state.queue = state.queue.filter(q => q.source_id !== c.source_id);
+  state.queue.push(clip);
   state.done.add(c.source_id);
+  store.put(clip);
   send();
   state.index = nextIndex(state.index + 1);
   render();
@@ -415,28 +488,37 @@ async function send() {
   if (state.sending) return;
   state.sending = true;
   let failures = 0;
+  const onReading = () => !$('reading').classList.contains('hidden');
   while (state.queue.length) {
     const clip = state.queue[0];
+    showPending();
     try {
-      await post({type: 'clip', source_id: clip.source_id, data: clip.data,
-                  device: {label: deviceLabel(), agent: navigator.userAgent, rate: audio.context.sampleRate, session}});
+      await post({type: 'clip', source_id: clip.source_id, data: clip.data, device: clip.device});
       state.queue.shift();
+      await store.remove(clip);
       failures = 0;
+      state.trouble = false;
     } catch (e) {
       if (e.closed) {
         state.queue = [];
         state.sending = false;
         return closed(e.message);
       }
-      failures += 1;
-      if ($('reading').classList.contains('hidden') === false) {
-        status('reading-status', 'Connection problem. Your recordings are kept and will be sent when it returns.', 'warn');
+      if (e.permanent) {
+        console.error(`Recording for ${clip.source_id} was refused: ${e.message}`);
+        state.queue.shift();
+        await store.remove(clip);
+        continue;
       }
+      failures += 1;
+      state.trouble = true;
+      if (onReading()) showTrouble();
       await new Promise(r => setTimeout(r, Math.min(30000, 2000 * failures)));
     }
   }
   state.sending = false;
-  if (!$('reading').classList.contains('hidden')) status('reading-status', 'Saved.', 'ok');
+  showPending();
+  if (onReading()) status('reading-status', 'Saved.', 'ok');
   if (!$('finished').classList.contains('hidden')) finish();
 }
 

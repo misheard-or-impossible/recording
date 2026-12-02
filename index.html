@@ -382,7 +382,9 @@ function render() {
   const finished = real.filter(x => state.done.has(x.source_id) || state.skipped.has(x.source_id)).length;
   $('bar').style.width = (100 * finished / real.length) + '%';
   $('command').textContent = c.command;
+  stopPlayback();
   state.clip = null;
+  state.clipWav = null;
   $('record').textContent = 'Record';
   $('record').disabled = false;
   $('play').classList.add('hidden');
@@ -401,6 +403,7 @@ function showTrouble() {
 let timer = null;
 $('record').addEventListener('click', async () => {
   if (audio.chunks) return stopRecording();
+  stopPlayback();
   await audio.context.resume();
   audio.chunks = [];
   $('record').innerHTML = '<span class="dot"></span>Stop';
@@ -425,6 +428,7 @@ async function stopRecording() {
   let offset = 0;
   chunks.forEach(c => { samples.set(c, offset); offset += c.length; });
   state.clip = await resample(samples, audio.context.sampleRate);
+  state.clipWav = wavBytes(state.clip);
   $('play').classList.remove('hidden');
   $('save').classList.remove('hidden');
   status('reading-status', 'Play it back if you like, then save it or record again.');
@@ -441,16 +445,34 @@ async function resample(samples, rate) {
   return (await offline.startRendering()).getChannelData(0);
 }
 
-$('play').addEventListener('click', () => {
-  const buffer = audio.context.createBuffer(1, state.clip.length, RATE);
-  buffer.copyToChannel(state.clip, 0);
-  const node = audio.context.createBufferSource();
-  node.buffer = buffer;
-  node.connect(audio.context.destination);
-  node.start();
+// Plays the WAV file that will be uploaded through an ordinary audio element. Web Audio playback
+// is silenced by the iPhone's silent switch and can be routed to the earpiece while the microphone is open.
+let player = null;
+
+function stopPlayback() {
+  if (!player) return;
+  player.pause();
+  URL.revokeObjectURL(player.src);
+  player = null;
+  $('play').textContent = 'Play back';
+  $('play').disabled = false;
+}
+
+$('play').addEventListener('click', async () => {
+  stopPlayback();
+  player = new Audio(URL.createObjectURL(new Blob([state.clipWav], {type: 'audio/wav'})));
+  player.onended = stopPlayback;
+  $('play').textContent = 'Playing…';
+  $('play').disabled = true;
+  try {
+    await player.play();
+  } catch (e) {
+    stopPlayback();
+    status('reading-status', 'Play back did not start on this device. Your recording is fine, and you can still save it.', 'warn');
+  }
 });
 
-function wav(samples) {
+function wavBytes(samples) {
   const bytes = new DataView(new ArrayBuffer(44 + samples.length * 2));
   const text = (at, s) => [...s].forEach((ch, i) => bytes.setUint8(at + i, ch.charCodeAt(0)));
   text(0, 'RIFF'); bytes.setUint32(4, 36 + samples.length * 2, true); text(8, 'WAVE');
@@ -458,15 +480,18 @@ function wav(samples) {
   bytes.setUint32(24, RATE, true); bytes.setUint32(28, RATE * 2, true); bytes.setUint16(32, 2, true);
   bytes.setUint16(34, 16, true); text(36, 'data'); bytes.setUint32(40, samples.length * 2, true);
   samples.forEach((v, i) => bytes.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true));
+  return new Uint8Array(bytes.buffer);
+}
+
+function base64(raw) {
   let binary = '';
-  const raw = new Uint8Array(bytes.buffer);
   for (let i = 0; i < raw.length; i += 0x8000) binary += String.fromCharCode(...raw.subarray(i, i + 0x8000));
   return btoa(binary);
 }
 
 $('save').addEventListener('click', () => {
   const c = state.commands[state.index];
-  const clip = {key: `${auth.p}|${c.source_id}`, p: auth.p, source_id: c.source_id, data: wav(state.clip), time: Date.now(),
+  const clip = {key: `${auth.p}|${c.source_id}`, p: auth.p, source_id: c.source_id, data: base64(state.clipWav), time: Date.now(),
                 device: {label: deviceLabel(), agent: navigator.userAgent, rate: audio.context.sampleRate, session}};
   state.queue = state.queue.filter(q => q.source_id !== c.source_id);
   state.queue.push(clip);

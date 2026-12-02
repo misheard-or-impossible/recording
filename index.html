@@ -316,10 +316,19 @@ $('background-next').addEventListener('click', async () => {
   }
 });
 
+// The microphone is held only while recording. A phone with an open microphone treats the page
+// like a call and plays everything quietly through the earpiece, including the playback.
 async function openMicrophone() {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
   const context = new (window.AudioContext || window.webkitAudioContext)();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
+  } catch (e) {
+    context.close();
+    throw e;
+  }
+  await context.resume();
   const source = context.createMediaStreamSource(stream);
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
@@ -330,14 +339,22 @@ async function openMicrophone() {
   source.connect(processor);
   processor.connect(silent);
   silent.connect(context.destination);
-  const a = {context, analyser, processor, chunks: null};
+  const a = {context, stream, analyser, processor, chunks: null};
   processor.onaudioprocess = e => { if (a.chunks) a.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
   return a;
+}
+
+function closeMicrophone() {
+  if (!audio) return;
+  audio.stream.getTracks().forEach(t => t.stop());
+  audio.context.close();
+  audio = null;
 }
 
 function meter() {
   const data = new Float32Array(audio.analyser.fftSize);
   (function draw() {
+    if (!audio) return;
     audio.analyser.getFloatTimeDomainData(data);
     const peak = data.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     $('level').style.width = Math.min(100, peak * 140) + '%';
@@ -348,7 +365,6 @@ function meter() {
 $('mic-start').addEventListener('click', async () => {
   try {
     audio = await openMicrophone();
-    await audio.context.resume();
     meter();
     $('mic-start').classList.add('hidden');
     $('mic-next').classList.remove('hidden');
@@ -359,7 +375,7 @@ $('mic-start').addEventListener('click', async () => {
       : 'The microphone could not be turned on. Please allow microphone access in your browser settings and try again.', 'err');
   }
 });
-$('mic-next').addEventListener('click', () => show('instructions'));
+$('mic-next').addEventListener('click', () => { closeMicrophone(); show('instructions'); });
 $('instructions-next').addEventListener('click', () => { state.index = nextIndex(0); render(); });
 
 function nextIndex(from) {
@@ -402,10 +418,20 @@ function showTrouble() {
 
 let timer = null;
 $('record').addEventListener('click', async () => {
-  if (audio.chunks) return stopRecording();
+  if (audio && audio.chunks) return stopRecording();
   stopPlayback();
-  await audio.context.resume();
+  $('record').textContent = 'Starting…';
+  $('record').disabled = true;
+  try {
+    audio = await openMicrophone();
+  } catch (e) {
+    $('record').textContent = 'Record';
+    $('record').disabled = false;
+    status('reading-status', 'The microphone could not be turned on. Please allow microphone access and try again.', 'err');
+    return;
+  }
   audio.chunks = [];
+  $('record').disabled = false;
   $('record').innerHTML = '<span class="dot"></span>Stop';
   $('play').classList.add('hidden');
   $('save').classList.add('hidden');
@@ -416,18 +442,20 @@ $('record').addEventListener('click', async () => {
 async function stopRecording() {
   clearTimeout(timer);
   const chunks = audio.chunks;
-  audio.chunks = null;
+  const rate = audio.context.sampleRate;
+  closeMicrophone();
+  state.micRate = rate;
   $('record').textContent = 'Record again';
   $('skip').disabled = false;
   const length = chunks.reduce((n, c) => n + c.length, 0);
-  if (length < audio.context.sampleRate * 0.5) {
+  if (length < rate * 0.5) {
     status('reading-status', 'That was too short. Please press Record and read the command.', 'warn');
     return;
   }
   const samples = new Float32Array(length);
   let offset = 0;
   chunks.forEach(c => { samples.set(c, offset); offset += c.length; });
-  state.clip = await resample(samples, audio.context.sampleRate);
+  state.clip = await resample(samples, rate);
   state.clipWav = wavBytes(state.clip);
   $('play').classList.remove('hidden');
   $('save').classList.remove('hidden');
@@ -445,8 +473,8 @@ async function resample(samples, rate) {
   return (await offline.startRendering()).getChannelData(0);
 }
 
-// Plays the WAV file that will be uploaded through an ordinary audio element. Web Audio playback
-// is silenced by the iPhone's silent switch and can be routed to the earpiece while the microphone is open.
+// Plays the WAV file that will be uploaded through an ordinary audio element, since Web Audio
+// playback is silenced by the iPhone's silent switch.
 let player = null;
 
 function stopPlayback() {
@@ -492,7 +520,7 @@ function base64(raw) {
 $('save').addEventListener('click', () => {
   const c = state.commands[state.index];
   const clip = {key: `${auth.p}|${c.source_id}`, p: auth.p, source_id: c.source_id, data: base64(state.clipWav), time: Date.now(),
-                device: {label: deviceLabel(), agent: navigator.userAgent, rate: audio.context.sampleRate, session}};
+                device: {label: deviceLabel(), agent: navigator.userAgent, rate: state.micRate, session}};
   state.queue = state.queue.filter(q => q.source_id !== c.source_id);
   state.queue.push(clip);
   state.done.add(c.source_id);

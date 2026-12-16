@@ -72,7 +72,7 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
     </div>
     <p>Thank you for taking part. You will read <span id="count">about 100</span> short commands aloud, one at a
       time, as if you were speaking to a robot in your home. It takes <span id="minutes">15 to 20 minutes</span>.</p>
-    <p>Please record alone in a quiet room. Do not say your name. You may repeat or skip any command,
+    <p>Please record alone in a quiet room. Do not say your name. You may record any command again,
       and you may stop at any time. Your progress is saved after every command, so you can come back to
       this link later.</p>
     <label class="check"><input type="checkbox" id="consent">
@@ -90,7 +90,8 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
       <option>35-44</option><option>45-54</option><option>55 or over</option></select>
     <label for="language">First language</label>
     <select id="language"><option value="">Choose</option><option>Akan (Twi or Fante)</option><option>Ga</option>
-      <option>Ewe</option><option>Dagbani</option><option>English</option><option>Other</option></select>
+      <option>Ewe</option><option>Dagbani</option><option>Dagaare</option>
+      <option>Frafra</option><option>Hausa</option><option>English</option><option>Other</option></select>
     <input type="text" id="language-other" class="hidden" placeholder="Your first language" aria-label="Other first language">
     <label for="region">Region where you mostly grew up</label>
     <input type="text" id="region" autocomplete="off">
@@ -125,14 +126,12 @@ select, input[type=text] { font: inherit; width: 100%; padding: .6rem; border-ra
     </div>
     <div class="row">
       <button class="primary hidden" id="save">Save and next</button>
-      <button id="skip">Skip this command</button>
     </div>
     <p class="status" id="reading-status" aria-live="polite"></p>
   </section>
 
   <section id="finished" class="card hidden">
     <p id="finished-text">Saving your last recordings…</p>
-    <div class="row"><button class="hidden" id="retry">Try the skipped commands</button></div>
   </section>
 </main>
 
@@ -146,7 +145,7 @@ const TIMEOUT_SECONDS = 60;
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const auth = {p: params.get('p'), k: params.get('k')};
-const state = {commands: [], done: new Set(), skipped: new Set(), index: 0, clip: null, queue: [], sending: false};
+const state = {commands: [], done: new Set(), index: 0, clip: null, queue: [], sending: false};
 const session = Math.random().toString(36).slice(2, 10);
 const IN_APP = /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Snapchat|LinkedInApp|TikTok|musical_ly|BytedanceWebview|Line\/|; wv\)/i;
 
@@ -176,14 +175,6 @@ function status(id, text, kind) {
   const el = $(id);
   el.textContent = text;
   el.className = 'status' + (kind ? ' ' + kind : '');
-}
-
-function remember() {
-  try { localStorage.setItem('skipped_' + auth.p, JSON.stringify([...state.skipped])); } catch (e) {}
-}
-
-function recall() {
-  try { return new Set(JSON.parse(localStorage.getItem('skipped_' + auth.p) || '[]')); } catch (e) { return new Set(); }
 }
 
 async function post(body) {
@@ -261,7 +252,6 @@ async function start() {
       }
     }
     if (state.queue.length) send();
-    state.skipped = recall();
     state.hasBackground = reply.background;
     $('in-app').classList.toggle('hidden', !IN_APP.test(navigator.userAgent));
     $('test-note').classList.toggle('hidden', !reply.test);
@@ -381,7 +371,7 @@ $('instructions-next').addEventListener('click', () => { state.index = nextIndex
 function nextIndex(from) {
   for (let i = from; i < state.commands.length; i++) {
     const c = state.commands[i];
-    if (!state.done.has(c.source_id) && !state.skipped.has(c.source_id)) return i;
+    if (!state.done.has(c.source_id)) return i;
   }
   return state.commands.length;
 }
@@ -395,7 +385,7 @@ function render() {
   $('position').textContent = c.practice
     ? `Practice ${practice.indexOf(c) + 1} of ${practice.length}`
     : `Command ${real.indexOf(c) + 1} of ${real.length}`;
-  const finished = real.filter(x => state.done.has(x.source_id) || state.skipped.has(x.source_id)).length;
+  const finished = real.filter(x => state.done.has(x.source_id)).length;
   $('bar').style.width = (100 * finished / real.length) + '%';
   $('command').textContent = c.command;
   stopPlayback();
@@ -405,7 +395,6 @@ function render() {
   $('record').disabled = false;
   $('play').classList.add('hidden');
   $('save').classList.add('hidden');
-  $('skip').disabled = false;
   showTrouble();
   showPending();
 }
@@ -435,7 +424,6 @@ $('record').addEventListener('click', async () => {
   $('record').innerHTML = '<span class="dot"></span>Stop';
   $('play').classList.add('hidden');
   $('save').classList.add('hidden');
-  $('skip').disabled = true;
   timer = setTimeout(stopRecording, MAX_SECONDS * 1000);
 });
 
@@ -446,7 +434,6 @@ async function stopRecording() {
   closeMicrophone();
   state.micRate = rate;
   $('record').textContent = 'Record again';
-  $('skip').disabled = false;
   const length = chunks.reduce((n, c) => n + c.length, 0);
   if (length < rate * 0.5) {
     status('reading-status', 'That was too short. Please press Record and read the command.', 'warn');
@@ -530,13 +517,6 @@ $('save').addEventListener('click', () => {
   render();
 });
 
-$('skip').addEventListener('click', () => {
-  state.skipped.add(state.commands[state.index].source_id);
-  remember();
-  state.index = nextIndex(state.index + 1);
-  render();
-});
-
 async function send() {
   if (state.sending) return;
   state.sending = true;
@@ -577,20 +557,10 @@ async function send() {
 
 function finish() {
   show('finished');
-  const skipped = state.commands.filter(c => !c.practice && state.skipped.has(c.source_id)).length;
-  $('retry').classList.toggle('hidden', !skipped || state.queue.length > 0);
-  $('retry').textContent = `Try the ${skipped} skipped command${skipped === 1 ? '' : 's'}`;
   $('finished-text').textContent = state.queue.length
     ? `Saving your last ${state.queue.length} recording(s). Please keep this page open…`
     : 'All done, and every recording is saved. Thank you very much for taking part. You can close this page.';
 }
-
-$('retry').addEventListener('click', () => {
-  state.commands.forEach(c => { if (!c.practice) state.skipped.delete(c.source_id); });
-  remember();
-  state.index = nextIndex(0);
-  render();
-});
 
 window.addEventListener('beforeunload', e => {
   if (state.queue.length) { e.preventDefault(); e.returnValue = ''; }
